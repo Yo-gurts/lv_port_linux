@@ -4,6 +4,7 @@
  */
 #include "ui_common.h"
 #include "config.h"
+#include "core/chat_manager.h"
 #include "core/font_manager.h"
 #include "core/key_manager.h"
 #include "core/media_manager.h"
@@ -413,6 +414,9 @@ int32_t ui_main(void)
 
     /* Initialize keytone/voice playback (needs AO; lazily ensures it) */
     (void)sound_manager_init();
+
+    /* Initialize AI chat worker (cloud connection is created lazily) */
+    (void)chat_manager_init();
 
     /* Initialize key manager */
     key_manager_init();
