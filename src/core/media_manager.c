@@ -762,6 +762,24 @@ static int handle_set_video_resolution_async(int32_t args)
     return MEDIA_MANAGER_OK;
 }
 
+/* 前后摄切换：请求 EVENT_MODEMNG_SETTING(arg1=PARAM_MENU_SENSOR_SWITCH)，mode 层在同一个
+ * 消息处理里关闭-交换 sensor/vcap 参数-重开 pipeline，回包经 mm_switch_result_cb -> poll。 */
+static int handle_switch_sensor_async(int32_t args)
+{
+    MESSAGE_S msg = { 0 };
+    int32_t ret = 0;
+
+    (void)args;
+    msg.topic = EVENT_MODEMNG_SETTING;
+    msg.arg1 = PARAM_MENU_SENSOR_SWITCH;
+    ret = message_manager_send_async(&msg, mm_switch_result_cb);
+    if (ret != 0) {
+        MLOG_ERR("异步切换前后摄发送失败: ret=%d", (int)ret);
+        return MEDIA_MANAGER_ESTATE;
+    }
+    return MEDIA_MANAGER_OK;
+}
+
 /* 异步拍照：请求 topic=START_PIV，完成回包 topic=PHOTO_INDEXED/FAILED（异于请求 topic），
  * 故须用 send_async_topics 按结果 topic 匹配。回包经 mm_switch_result_cb 记 s32Result
  * （PHOTO_INDEXED=0 成功 / FAILED 非0）-> poll 回调。不阻塞 UI，也不 block TP。 */
@@ -796,6 +814,7 @@ static const media_async_handler_t g_media_async_handlers[MEDIA_OP_BUTT] = {
     [MEDIA_OP_START_RECORD] = handle_start_record_async,
     [MEDIA_OP_STOP_RECORD] = handle_stop_record_async,
     [MEDIA_OP_TAKE_PHOTO] = handle_take_photo_async,
+    [MEDIA_OP_SWITCH_SENSOR] = handle_switch_sensor_async,
 };
 
 int media_manager_execute_async(media_operation_t op, int32_t args, media_switch_done_cb_t done_cb)
@@ -855,6 +874,22 @@ void media_manager_poll(void)
 int media_manager_get_current_work_mode(void)
 {
     return MODEMNG_GetCurWorkMode();
+}
+
+int media_manager_get_sensor_position(void)
+{
+    PARAM_MEDIA_SNS_ATTR_S sns_attr = { 0 };
+
+    if (PARAM_GetSensorParam(0, &sns_attr) != 0) {
+        MLOG_ERR("读取 sensor 参数失败");
+        return -1;
+    }
+    if (sns_attr.SnsChnAttr.u32LaneSwitchPinPol > 1) {
+        MLOG_WARN("非法 lane switch 极性: %u", sns_attr.SnsChnAttr.u32LaneSwitchPinPol);
+        return -1;
+    }
+
+    return (int)sns_attr.SnsChnAttr.u32LaneSwitchPinPol;
 }
 
 int media_manager_is_playback_work_mode(int work_mode)

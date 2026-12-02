@@ -206,6 +206,67 @@ static void mode_switch_cb(lv_event_t* e)
     page_manager_navigate_without_history("video");
 }
 
+/* 前后摄切换完成：恢复输入；前摄关闭 AF 并隐藏对焦框，后摄重新使能 AF。 */
+static void photo_switch_done_cb(int result)
+{
+    page_photo_data_t* data = page_get_private_data();
+    int position;
+
+    if (data == NULL) {
+        return;
+    }
+
+    data->switching = 0;
+    key_manager_set_block_non_power(data->switch_input_prev_mask);
+
+    if (result != 0) {
+        MLOG_ERR("前后摄切换失败: result=%d", result);
+        return;
+    }
+
+    data->focus_locked = 0;
+    data->focus_press_consumed = 0;
+    (void)param_manager_set(PARAM_ID_FOCUS_FRAME_STATE, FOCUS_FRAME_STATE_HIDDEN);
+
+    position = media_manager_get_sensor_position();
+    /* 前摄位关闭 AF；切回后摄时 OpenPhotoMode 已恢复 AUTO 并触发对焦，这里不重复使能，
+     * 否则第二次 CVI_ISP_AFAutoFocus 会失败并刷错误日志。 */
+    if (position == 1) {
+        (void)media_manager_execute(MEDIA_OP_SET_FOCUS_ENABLE, 0);
+    }
+    MLOG_INFO("前后摄切换完成: position=%d", position);
+}
+
+/* 拍照页电源键短按：前后摄切换（由 power_manager 在拍照/录像页转交）。 */
+static int photo_capture_power_key_cb(void* user_data)
+{
+    page_photo_data_t* data = (page_photo_data_t*)user_data;
+
+    if (!data || !data->container || lv_obj_has_flag(data->container, LV_OBJ_FLAG_HIDDEN)) {
+        return 0;
+    }
+    if (data->switching) {
+        return 1;
+    }
+
+    filter_panel_hide();
+    zoom_bar_hide();
+    (void)param_manager_set(PARAM_ID_ZOOM, param_manager_get_default(PARAM_ID_ZOOM));
+
+    data->switching = 1;
+    data->switch_input_prev_mask = key_manager_get_block_non_power();
+    key_manager_set_block_non_power(
+        (uint8_t)(data->switch_input_prev_mask | KEY_INPUT_BLOCK_TP | KEY_INPUT_BLOCK_ADC_KEY2));
+
+    if (media_manager_execute_async(MEDIA_OP_SWITCH_SENSOR, 0, photo_switch_done_cb) != MEDIA_MANAGER_OK) {
+        data->switching = 0;
+        key_manager_set_block_non_power(data->switch_input_prev_mask);
+        MLOG_ERR("发起前后摄切换失败");
+    }
+
+    return 1;
+}
+
 /* 菜单按钮回调：跳转拍照设置页面 */
 static void menu_back_cb(lv_event_t* e)
 {
@@ -669,6 +730,7 @@ void page_photo_destroy(void)
     (void)key_manager_unregister_callback(KEY_ID_LEFT, KEY_EVENT_CLICK, left_key_click_cb, data);
     (void)key_manager_unregister_callback(KEY_ID_RIGHT, KEY_EVENT_CLICK, right_key_click_cb, data);
     param_manager_unregister_callback(photo_param_cb);
+    power_manager_unregister_capture_key_cb(photo_capture_power_key_cb, data);
     power_manager_enable_auto_sleep();
 
     filter_panel_hide();
@@ -693,6 +755,7 @@ void page_photo_show(void)
 
     MLOG_INFO("Photo page show");
     power_manager_disable_auto_sleep();
+    power_manager_register_capture_key_cb(photo_capture_power_key_cb, data);
     filter_panel_hide();
     zoom_bar_show();
     update_resolution_display(data);
@@ -766,6 +829,7 @@ void page_photo_hide(void)
 
     MLOG_INFO("Photo page hide");
     power_manager_enable_auto_sleep();
+    power_manager_unregister_capture_key_cb(photo_capture_power_key_cb, data);
     filter_panel_hide();
     zoom_bar_hide();
     status_bar_show(false);

@@ -437,6 +437,62 @@ static void zoom_out_key_cb(key_id_t key, key_event_type_t event_type, void* use
     zoom_bar_zoom_out();
 }
 
+static void video_switch_done_cb(int result)
+{
+    page_video_data_t* data = page_get_private_data();
+    int position;
+
+    if (data == NULL) {
+        return;
+    }
+
+    data->switching = 0;
+    key_manager_set_block_non_power(data->switch_input_prev_mask);
+
+    if (result != 0) {
+        MLOG_ERR("前后摄切换失败: result=%d", result);
+        return;
+    }
+
+    position = media_manager_get_sensor_position();
+    (void)media_manager_execute(MEDIA_OP_SET_FOCUS_ENABLE, position == 1 ? 0 : 1);
+    MLOG_INFO("前后摄切换完成: position=%d", position);
+}
+
+/* 录像页电源键短按：前后摄切换（由 power_manager 在拍照/录像页转交）。 */
+static int video_capture_power_key_cb(void* user_data)
+{
+    page_video_data_t* data = (page_video_data_t*)user_data;
+
+    if (!data || !data->container || lv_obj_has_flag(data->container, LV_OBJ_FLAG_HIDDEN)) {
+        return 0;
+    }
+    if (data->switching) {
+        return 1;
+    }
+    if (data->is_recording) {
+        MLOG_WARN("录像中忽略前后摄切换");
+        return 1;
+    }
+
+    filter_panel_hide();
+    zoom_bar_hide();
+    (void)param_manager_set(PARAM_ID_ZOOM, param_manager_get_default(PARAM_ID_ZOOM));
+
+    data->switching = 1;
+    data->switch_input_prev_mask = key_manager_get_block_non_power();
+    key_manager_set_block_non_power(
+        (uint8_t)(data->switch_input_prev_mask | KEY_INPUT_BLOCK_TP | KEY_INPUT_BLOCK_ADC_KEY2));
+
+    if (media_manager_execute_async(MEDIA_OP_SWITCH_SENSOR, 0, video_switch_done_cb) != MEDIA_MANAGER_OK) {
+        data->switching = 0;
+        key_manager_set_block_non_power(data->switch_input_prev_mask);
+        MLOG_ERR("发起前后摄切换失败");
+    }
+
+    return 1;
+}
+
 static void record_key_cb(key_id_t key, key_event_type_t event_type, void* user_data)
 {
     page_video_data_t* data = (page_video_data_t*)user_data;
@@ -664,6 +720,7 @@ void page_video_destroy(void)
     (void)key_manager_unregister_callback(KEY_ID_LEFT, KEY_EVENT_CLICK, left_key_click_cb, data);
     (void)key_manager_unregister_callback(KEY_ID_RIGHT, KEY_EVENT_CLICK, right_key_click_cb, data);
     power_manager_unregister_shutdown_prepare_cb(page_video_stop_recording_if_needed, data);
+    power_manager_unregister_capture_key_cb(video_capture_power_key_cb, data);
     if (data->record_ui_timer != NULL) {
         lv_timer_del(data->record_ui_timer);
         data->record_ui_timer = NULL;
@@ -700,6 +757,7 @@ void page_video_show(void)
     MLOG_INFO("Video page show");
     power_manager_disable_auto_sleep();
     power_manager_register_shutdown_prepare_cb(page_video_stop_recording_if_needed, data);
+    power_manager_register_capture_key_cb(video_capture_power_key_cb, data);
     filter_panel_hide();
     if (!data->is_recording) {
         zoom_bar_show(); /* 录像中不显示 zoom bar，避免与底部录制计时重叠 */
@@ -774,6 +832,7 @@ void page_video_hide(void)
     MLOG_INFO("Video page hide");
     power_manager_enable_auto_sleep();
     power_manager_unregister_shutdown_prepare_cb(page_video_stop_recording_if_needed, data);
+    power_manager_unregister_capture_key_cb(video_capture_power_key_cb, data);
     (void)key_manager_unregister_callback(KEY_ID_CAMERA, KEY_EVENT_CLICK, record_key_cb, data);
     (void)key_manager_unregister_callback(KEY_ID_MENU, KEY_EVENT_CLICK, menu_key_click_cb, data);
     (void)key_manager_unregister_callback(KEY_ID_MENU, KEY_EVENT_LONG_PRESS, menu_key_long_press_cb, data);

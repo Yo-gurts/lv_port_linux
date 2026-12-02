@@ -47,6 +47,8 @@ static uint32_t g_disable_auto_sleep_depth = 0;
 static uint8_t g_wait_power_release = 0;
 static uint64_t g_last_battery_poll_ms = 0;
 static shutdown_prepare_entry_t g_shutdown_prepare = { 0 };
+static power_manager_capture_key_cb_t g_capture_key_cb = NULL;
+static void* g_capture_key_user_data = NULL;
 static int g_luma_percent = POWER_MANAGER_LUMA_MAX; /* 当前背光亮度百分比缓存 */
 
 // #endregion
@@ -150,6 +152,9 @@ static void power_manager_on_power_key_click(key_id_t key, key_event_type_t even
         return;
     }
     if (power_manager_is_capture_page_active()) {
+        if (g_capture_key_cb != NULL && g_capture_key_cb(g_capture_key_user_data)) {
+            return;
+        }
         MLOG_INFO("当前在拍照/录像页面，忽略电源键短按背光切换");
         return;
     }
@@ -421,6 +426,22 @@ void power_manager_unregister_shutdown_prepare_cb(power_manager_shutdown_prepare
     }
 
     memset(&g_shutdown_prepare, 0, sizeof(g_shutdown_prepare));
+}
+
+void power_manager_register_capture_key_cb(power_manager_capture_key_cb_t cb, void* user_data)
+{
+    g_capture_key_cb = cb;
+    g_capture_key_user_data = user_data;
+}
+
+void power_manager_unregister_capture_key_cb(power_manager_capture_key_cb_t cb, void* user_data)
+{
+    if (g_capture_key_cb != cb || g_capture_key_user_data != user_data) {
+        return;
+    }
+
+    g_capture_key_cb = NULL;
+    g_capture_key_user_data = NULL;
 }
 
 void power_manager_set_luma(int percent)

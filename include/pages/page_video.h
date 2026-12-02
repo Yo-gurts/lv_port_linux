@@ -28,6 +28,8 @@ typedef struct {
     uint8_t record_dot_visible; /* 红点当前可见状态 */
     uint8_t record_input_prev_mask; /* 录像前输入屏蔽位图 */
     uint8_t record_input_locked; /* 是否已加录像输入锁 */
+    uint8_t switching; /* 前后摄切换进行中，防重入 */
+    uint8_t switch_input_prev_mask; /* 切换前输入屏蔽位图 */
 } page_video_data_t;
 
 void page_video_create(void);
