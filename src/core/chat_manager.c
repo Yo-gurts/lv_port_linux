@@ -69,9 +69,15 @@ static uint64_t now_ms(void)
 
 static void set_state(chat_manager_state_t state)
 {
+    chat_manager_state_t old;
+
     pthread_mutex_lock(&g.mutex);
+    old = g.state;
     g.state = state;
     pthread_mutex_unlock(&g.mutex);
+    if (old != state) {
+        MLOG_INFO("chat_manager: state %d -> %d", (int)old, (int)state);
+    }
 }
 
 static void set_error(const char* msg)
@@ -129,7 +135,8 @@ static int create_processor(void)
     params.llm_params.model_name = "Sophcam-llm-v1";
     params.llm_params.prompt = "回答不要超过200字。";
     params.tts_params.voice = g_voice_names[voice];
-    params.tts_params.format = "pcm";
+    /* 服务端只认完整枚举名：传 "pcm" 会回 MP3（喂 AO 就是噪声） */
+    params.tts_params.format = "PCM_16000HZ_MONO_16BIT";
 
     voice_chat_processor_t* proc = NULL;
     ret = voice_chat_create(&proc, &params);
@@ -220,6 +227,10 @@ static void run_session(void)
     int audio_started = 0;
     int llm_done = 0;
     int audio_idle_ms = 0;
+    int asr_chunks = 0, llm_chunks = 0, audio_chunks = 0;
+    int asr_last_ret = VOICE_CHAT_SUCCESS, llm_last_ret = VOICE_CHAT_SUCCESS;
+    int audio_last_ret = VOICE_CHAT_SUCCESS;
+    size_t audio_bytes = 0;
     unsigned char abuf[8192];
     char text[1024];
 
@@ -281,6 +292,9 @@ static void run_session(void)
             }
             if (ret == VOICE_CHAT_SUCCESS) {
                 frames++;
+                if (frames % 100 == 0) {
+                    MLOG_INFO("chat: recording frames=%d", frames);
+                }
             }
         }
         MAPI_ACAP_ReleaseFrame(acap, &frame, &aec);
@@ -318,6 +332,7 @@ static void run_session(void)
         stop = g.cancel;
         pthread_mutex_unlock(&g.mutex);
         if (stop || now_ms() - t0 > CHAT_REPLY_MAX_MS) {
+            MLOG_INFO("chat: reply loop exit cancel=%d timeout=%d", stop, now_ms() - t0 > CHAT_REPLY_MAX_MS);
             canceled = stop;
             break;
         }
@@ -326,16 +341,28 @@ static void run_session(void)
         size = sizeof(text) - 1;
         memset(text, 0, sizeof(text));
         ret = voice_chat_get_asr_text(g.proc, text, &size);
+        if (ret < 0 && ret != VOICE_CHAT_BUFFER_EMPTY && ret != VOICE_CHAT_BUFFER_TOO_SMALL && ret != asr_last_ret) {
+            MLOG_WARN("chat: asr ret=%d", ret);
+        }
+        asr_last_ret = ret;
         if (ret == VOICE_CHAT_SUCCESS && size > 0) {
+            MLOG_INFO("chat: asr +%u: %s", (unsigned)size, text);
             append_text(g.asr_text, sizeof(g.asr_text), text, size);
+            asr_chunks++;
         }
 
         /* LLM 文本（增量累积） */
         size = sizeof(text) - 1;
         memset(text, 0, sizeof(text));
         ret = voice_chat_get_llm_text(g.proc, text, &size);
+        if (ret < 0 && ret != VOICE_CHAT_BUFFER_EMPTY && ret != VOICE_CHAT_BUFFER_TOO_SMALL && ret != llm_last_ret) {
+            MLOG_WARN("chat: llm ret=%d", ret);
+        }
+        llm_last_ret = ret;
         if (ret == VOICE_CHAT_SUCCESS && size > 0) {
+            MLOG_INFO("chat: llm +%u: %s", (unsigned)size, text);
             append_text(g.llm_text, sizeof(g.llm_text), text, size);
+            llm_chunks++;
         } else if (ret == VOICE_CHAT_CHAT_COMPLETED) {
             llm_done = 1;
         }
@@ -344,22 +371,34 @@ static void run_session(void)
         size = sizeof(abuf);
         ret = voice_chat_get_audio(g.proc, abuf, &size);
         if (ret == VOICE_CHAT_SUCCESS && size > 0) {
+            if (audio_chunks == 0) {
+                MLOG_INFO("chat: first audio chunk %u bytes", (unsigned)size);
+            }
+            audio_chunks++;
+            audio_bytes += size;
             if (!audio_started) {
                 ao = ensure_ao();
                 if (ao != NULL) {
                     playback_start(ao);
                     audio_started = 1;
                     set_state(CHAT_MANAGER_SPEAKING);
+                } else {
+                    MLOG_ERR("chat_manager: AO open failed");
                 }
             }
             if (playback_write(ao, abuf, size) != 0) {
-                MLOG_ERR("chat_manager: AO send frame failed");
+                MLOG_ERR("chat_manager: AO send frame failed (chunk %u bytes)", (unsigned)size);
                 break;
             }
             audio_idle_ms = 0;
         } else if (ret == VOICE_CHAT_CHAT_COMPLETED) {
+            MLOG_INFO("chat: audio completed (chunks=%d bytes=%u)", audio_chunks, (unsigned)audio_bytes);
             break;
         } else {
+            if (ret < 0 && ret != VOICE_CHAT_BUFFER_TOO_SMALL && ret != VOICE_CHAT_BUFFER_EMPTY && ret != audio_last_ret) {
+                MLOG_WARN("chat: audio ret=%d", ret);
+            }
+            audio_last_ret = ret;
             audio_idle_ms += CHAT_POLL_INTERVAL_MS;
             if (llm_done && audio_idle_ms >= CHAT_AUDIO_IDLE_MS) {
                 break;
@@ -400,6 +439,10 @@ out_session:
     if (failed) {
         destroy_processor();
     }
+
+    MLOG_INFO("chat: session end frames=%d asr=%uB/%dch llm=%uB/%dch audio=%uB/%dch state=%d",
+        frames, (unsigned)strlen(g.asr_text), asr_chunks, (unsigned)strlen(g.llm_text), llm_chunks, (unsigned)audio_bytes,
+        audio_chunks, (int)g.state);
 }
 
 static void* chat_worker(void* arg)
