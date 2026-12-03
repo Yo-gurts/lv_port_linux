@@ -329,8 +329,10 @@ void page_chat_create(void)
     lv_obj_set_size(data->voice_btn, 320, 60);
     lv_obj_add_style(data->voice_btn, &style_common_btn_back, LV_PART_MAIN);
     lv_obj_set_style_radius(data->voice_btn, 30, LV_PART_MAIN);
-    lv_obj_add_event_cb(data->voice_btn, voice_btn_cb,
-        LV_EVENT_PRESSED | LV_EVENT_RELEASED | LV_EVENT_PRESS_LOST, NULL);
+    /* LVGL 事件 filter 是等值匹配而非位掩码，必须分三次注册 */
+    lv_obj_add_event_cb(data->voice_btn, voice_btn_cb, LV_EVENT_PRESSED, NULL);
+    lv_obj_add_event_cb(data->voice_btn, voice_btn_cb, LV_EVENT_RELEASED, NULL);
+    lv_obj_add_event_cb(data->voice_btn, voice_btn_cb, LV_EVENT_PRESS_LOST, NULL);
     lv_obj_align(data->voice_btn, LV_ALIGN_CENTER, 0, 0);
 
     /* 按住说话图标 */
