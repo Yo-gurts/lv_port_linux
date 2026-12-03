@@ -122,7 +122,7 @@ static int handle_adjust_system_volume(int32_t args)
     ret = media_manager_set_param_checked(PARAM_ID_VOLUME, target_volume, "调整系统音量");
     if (ret != MEDIA_MANAGER_OK) {
         MLOG_ERR("media_manager 调整音量失败: current=%d delta=%d target=%d",
-                 current_volume, (int)args, target_volume);
+            current_volume, (int)args, target_volume);
     }
     return ret;
 }
@@ -201,6 +201,36 @@ static int handle_set_filter(int32_t args)
     return media_manager_set_param_checked(PARAM_ID_FILTER_INDEX, (int)args, "设置滤镜下标");
 }
 
+static int handle_set_usb_rndis(int32_t args)
+{
+    MLOG_INFO("media_manager[mock] USB 切 RNDIS(占位实现): enable=%d", (int)args);
+    return MEDIA_MANAGER_OK;
+}
+
+int media_manager_save_pq_bin(const char* path, uint32_t* out_size)
+{
+    if (path == NULL || path[0] == '\0') {
+        return MEDIA_MANAGER_EINVAL;
+    }
+    MLOG_INFO("media_manager[mock] 导出 PQ bin(占位实现): %s", path);
+    if (out_size != NULL) {
+        *out_size = 0U;
+    }
+    return MEDIA_MANAGER_OK;
+}
+
+static int handle_set_pq_tool_server(int32_t args)
+{
+    MLOG_INFO("media_manager[mock] isp-tool-daemon server %s(占位实现)", args ? "启动" : "停止");
+    return MEDIA_MANAGER_OK;
+}
+
+static int handle_set_pq_media_mode(int32_t args)
+{
+    MLOG_INFO("media_manager[mock] %s PQ 专用媒体模式(占位实现)", args ? "进入" : "退出");
+    return MEDIA_MANAGER_OK;
+}
+
 static const media_op_handler_t g_media_handlers[MEDIA_OP_BUTT] = {
     [MEDIA_OP_SWITCH_TO_PHOTO_MODE] = handle_switch_to_photo_mode,
     [MEDIA_OP_SWITCH_TO_BOOT_MODE] = handle_switch_to_boot_mode,
@@ -225,6 +255,9 @@ static const media_op_handler_t g_media_handlers[MEDIA_OP_BUTT] = {
     [MEDIA_OP_SET_VIDEO_RESOLUTION] = handle_set_video_resolution,
     [MEDIA_OP_SET_ZOOM] = handle_set_zoom,
     [MEDIA_OP_SET_FILTER] = handle_set_filter,
+    [MEDIA_OP_SET_USB_RNDIS] = handle_set_usb_rndis,
+    [MEDIA_OP_SET_PQ_TOOL_SERVER] = handle_set_pq_tool_server,
+    [MEDIA_OP_SET_PQ_MEDIA_MODE] = handle_set_pq_media_mode,
 };
 
 int media_manager_execute(media_operation_t op, int32_t args)
@@ -294,6 +327,11 @@ static int mock_set_photo_resolution_async(int32_t args)
     return media_manager_execute(MEDIA_OP_SET_PHOTO_RESOLUTION, args);
 }
 
+static int mock_set_pq_media_mode_async(int32_t args)
+{
+    return media_manager_execute(MEDIA_OP_SET_PQ_MEDIA_MODE, args);
+}
+
 static int mock_set_video_resolution_async(int32_t args)
 {
     return media_manager_execute(MEDIA_OP_SET_VIDEO_RESOLUTION, args);
@@ -322,6 +360,7 @@ static const media_async_handler_t g_media_async_handlers[MEDIA_OP_BUTT] = {
     [MEDIA_OP_SWITCH_TO_BOOT_MODE] = mock_switch_to_boot_mode_async,
     [MEDIA_OP_SWITCH_TO_VIDEO_MODE] = mock_switch_to_video_mode_async,
     [MEDIA_OP_SET_PHOTO_RESOLUTION] = mock_set_photo_resolution_async,
+    [MEDIA_OP_SET_PQ_MEDIA_MODE] = mock_set_pq_media_mode_async,
     [MEDIA_OP_SET_VIDEO_RESOLUTION] = mock_set_video_resolution_async,
     [MEDIA_OP_TAKE_PHOTO] = mock_take_photo_async,
     [MEDIA_OP_START_RECORD] = mock_start_record_async,

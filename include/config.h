@@ -67,6 +67,26 @@ extern "C" {
 /* 按下到手势识别的最大时间窗，超时不触发右滑返回 */
 #define SWIPE_BACK_PRESS_GESTURE_MAX_MS 800
 
+/* =======================
+ * PQ 测试配置
+ * ======================= */
+
+/* RNDIS USB 网口固定 IP（PQ 测试页只显示，不可修改） */
+#define PQ_TEST_RNDIS_IP "192.168.0.12"
+#define PQ_TEST_RNDIS_NETMASK "255.255.255.0"
+
+/* 进程内 isp-tool-daemon JSON-RPC 端口（PQ 工具连接端口），是否启动由
+ * CONFIG_PQ_TEST_ISP_TOOL_DAEMON（默认开）决定 */
+#define PQ_TEST_ISP_TOOL_DAEMON_PORT 5566
+
+/* PQ 专用媒体模式下 VENC0 的 RTSP 推流地址（server 在板端，IP 即 usb0 固定 IP） */
+#define PQ_TEST_RTSP_PORT 8554
+#define PQ_TEST_RTSP_STREAM "stream0"
+#define PQ_TEST_RTSP_URL "rtsp://" PQ_TEST_RNDIS_IP ":8554/" PQ_TEST_RTSP_STREAM
+
+/* PQ 测试页「保存PQBIN」导出路径：当前 ISP 参数整包导出为 PQ bin（可写分区 /mnt/data） */
+#define PQ_TEST_PQBIN_SAVE_PATH "/mnt/data/cvi_sdr_bin"
+
 #ifdef __cplusplus
 }
 #endif

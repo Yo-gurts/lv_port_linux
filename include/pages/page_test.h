@@ -8,7 +8,7 @@
 extern "C" {
 #endif
 
-#define PAGE_TEST_ITEM_COUNT 8
+#define PAGE_TEST_ITEM_COUNT 9
 
 typedef struct {
     lv_obj_t* container;

@@ -1,16 +1,29 @@
 #include "core/media_manager.h"
+#include "config.h"
 #include "core/file_manager.h"
 #include "core/key_manager.h"
 #include "core/message_manager.h"
 #include "core/param_manager.h"
+#include "cvi_bin.h"
 #include "lvgl.h"
 #include "mlog.h"
 #include "mode.h"
+#include "osal.h"
 #include "param.h"
 #include "ui/top_notice.h"
+#include <errno.h>
 #include <pthread.h>
 #include <stdbool.h>
 #include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#include <unistd.h>
+#ifdef PQ_TEST_ISP_TOOL_DAEMON
+#include "cvi_ispd2.h"
+#endif
+
+#define USB_GADGET_FUNC_DIR "/tmp/usb/usb_gadget/cvitek/functions"
 
 #define MEDIA_MANAGER_TAKE_PHOTO_TIMEOUT_MS 5000U
 #define MEDIA_MANAGER_MODE_SWITCH_TIMEOUT_MS 3000U
@@ -566,6 +579,169 @@ static int handle_set_filter(int32_t args)
     return media_manager_set_filter_impl((int)args, NULL);
 }
 
+/* PQ 测试：把 USB gadget 重配为 RNDIS+ADB 复合设备并给 usb0 配固定 IP。
+ * run_usb.sh stop 会 killall adbd 并拆掉现有 gadget，再按 rndis -> adb 顺序 probe 后 start，
+ * Windows 侧既能枚举 RNDIS 网卡又保住 adb。整个过程含脚本内 sleep 1，约 1~2s，
+ * 在 UI 线程同步执行（测试页可接受）。已有 rndis 功能时只重配 IP，避免反复重枚举。 */
+static int handle_set_usb_rndis(int32_t args)
+{
+    char cmd[128];
+    int32_t ret;
+
+    if (args == 0) {
+        MLOG_INFO("PQ 测试: 保留当前 USB 配置");
+        return MEDIA_MANAGER_OK;
+    }
+
+    if (access(USB_GADGET_FUNC_DIR "/rndis.usb0", F_OK) != 0) {
+        MLOG_INFO("PQ 测试: 重配 USB gadget 为 RNDIS+ADB");
+        (void)OSAL_FS_System("/etc/run_usb.sh stop");
+        (void)OSAL_FS_System("/etc/run_usb.sh probe rndis");
+        (void)OSAL_FS_System("/etc/run_usb.sh probe adb");
+        ret = OSAL_FS_System("/etc/run_usb.sh start");
+        if (ret != 0) {
+            MLOG_ERR("PQ 测试: run_usb.sh start 失败 ret=%d", (int)ret);
+            return MEDIA_MANAGER_ESTATE;
+        }
+    }
+
+    snprintf(cmd, sizeof(cmd), "ifconfig usb0 %s netmask %s up", PQ_TEST_RNDIS_IP, PQ_TEST_RNDIS_NETMASK);
+    ret = OSAL_FS_System(cmd);
+    if (ret != 0) {
+        MLOG_ERR("PQ 测试: 配置 usb0 IP 失败 ret=%d", (int)ret);
+        return MEDIA_MANAGER_ESTATE;
+    }
+    MLOG_INFO("PQ 测试: usb0 已配置 %s", PQ_TEST_RNDIS_IP);
+    return MEDIA_MANAGER_OK;
+}
+
+/* PQ 测试：导出当前 PQ bin。头部构造与 isp-daemon2 的 WriteISPRegToBinBuffer 一致：
+ * 整包长度由 CVI_BIN_GetBinTotalLen 给出，缓冲前 sizeof(CVI_BIN_HEADER) 填 extraInfo，
+ * CVI_BIN_ExportBinData 再填各模块数据与 size 表。先写 <path>.tmp 再 rename，避免半截文件。 */
+int media_manager_save_pq_bin(const char* path, uint32_t* out_size)
+{
+    CVI_BIN_HEADER header;
+    CVI_U8* buf = NULL;
+    CVI_U32 len = 0;
+    CVI_S32 ret = 0;
+    FILE* fp = NULL;
+    char tmp_path[160];
+    time_t now;
+    struct tm tm_now;
+
+    if (path == NULL || path[0] == '\0') {
+        return MEDIA_MANAGER_EINVAL;
+    }
+
+    len = CVI_BIN_GetBinTotalLen();
+    if (len <= sizeof(CVI_BIN_HEADER)) {
+        MLOG_ERR("导出 PQ bin: 总长度异常 %u, ISP 可能未初始化", (unsigned)len);
+        return MEDIA_MANAGER_ESTATE;
+    }
+    buf = (CVI_U8*)calloc(1, len);
+    if (buf == NULL) {
+        MLOG_ERR("导出 PQ bin: 分配 %u 字节失败", (unsigned)len);
+        return MEDIA_MANAGER_ESTATE;
+    }
+
+    memset(&header, 0, sizeof(header));
+    snprintf((char*)header.extraInfo.Author, sizeof(header.extraInfo.Author), "sophcam");
+    snprintf((char*)header.extraInfo.Desc, sizeof(header.extraInfo.Desc), "exported from PQ test page");
+    now = time(NULL);
+    if (localtime_r(&now, &tm_now) != NULL) {
+        strftime((char*)header.extraInfo.Time, sizeof(header.extraInfo.Time), "%Y-%m-%d %H:%M:%S", &tm_now);
+    }
+    memcpy(buf, &header, sizeof(header));
+
+    ret = CVI_BIN_ExportBinData(buf, len);
+    if (ret != 0) {
+        MLOG_ERR("导出 PQ bin: CVI_BIN_ExportBinData 失败 ret=0x%x", (unsigned)ret);
+        free(buf);
+        return MEDIA_MANAGER_ESTATE;
+    }
+
+    snprintf(tmp_path, sizeof(tmp_path), "%s.tmp", path);
+    fp = fopen(tmp_path, "wb");
+    if (fp == NULL) {
+        MLOG_ERR("导出 PQ bin: 打开 %s 失败: %s", tmp_path, strerror(errno));
+        free(buf);
+        return MEDIA_MANAGER_ESTATE;
+    }
+    if (fwrite(buf, 1, len, fp) != len) {
+        MLOG_ERR("导出 PQ bin: 写入 %s 失败: %s", tmp_path, strerror(errno));
+        fclose(fp);
+        unlink(tmp_path);
+        free(buf);
+        return MEDIA_MANAGER_ESTATE;
+    }
+    fflush(fp);
+    fsync(fileno(fp));
+    fclose(fp);
+    free(buf);
+
+    if (rename(tmp_path, path) != 0) {
+        MLOG_ERR("导出 PQ bin: rename 到 %s 失败: %s", path, strerror(errno));
+        unlink(tmp_path);
+        return MEDIA_MANAGER_ESTATE;
+    }
+    (void)OSAL_FS_System("sync");
+
+    if (out_size != NULL) {
+        *out_size = (uint32_t)len;
+    }
+    MLOG_INFO("导出 PQ bin: %s (%u 字节)", path, (unsigned)len);
+    return MEDIA_MANAGER_OK;
+}
+
+/* PQ 测试：同步切换 PQ 专用媒体模式（录像模式下）。走 EVENT_MODEMNG_SETTING/PARAM_MENU_VIDEO_PQ_MODE，
+ * 底层重建 VPSS/VENC 管线（约 1s），期间屏蔽 TP 与按键，与 handle_set_photo_resolution 一致。 */
+static int handle_set_pq_media_mode(int32_t args)
+{
+    MESSAGE_S msg = { 0 };
+    uint8_t blocked_prev = 0;
+    int32_t ret = 0;
+
+    msg.topic = EVENT_MODEMNG_SETTING;
+    msg.arg1 = PARAM_MENU_VIDEO_PQ_MODE;
+    msg.arg2 = (args != 0) ? 1U : 0U;
+    blocked_prev = key_manager_get_block_non_power();
+    key_manager_set_block_non_power((uint8_t)(blocked_prev | KEY_INPUT_BLOCK_TP | KEY_INPUT_BLOCK_ADC_KEY2));
+    ret = message_manager_send_sync_timeout(&msg, MEDIA_MANAGER_SETTING_TIMEOUT_MS);
+    key_manager_set_block_non_power(blocked_prev);
+    if (ret != 0) {
+        MLOG_ERR("切换 PQ 媒体模式消息发送失败: enable=%d ret=%d", (int)args, (int)ret);
+        return MEDIA_MANAGER_ESTATE;
+    }
+    MLOG_INFO("已%s PQ 专用媒体模式", args ? "进入" : "退出");
+    return MEDIA_MANAGER_OK;
+}
+
+/* PQ 测试：启停进程内 isp-tool-daemon JSON-RPC server（libcvi_ispd2），需在 ISP 已初始化
+ * (已进拍照/录像模式) 后启动。幂等；CONFIG_PQ_TEST_ISP_TOOL_DAEMON 关闭时返回不支持。 */
+static int handle_set_pq_tool_server(int32_t args)
+{
+#ifdef PQ_TEST_ISP_TOOL_DAEMON
+    static bool started = false;
+
+    if (args != 0) {
+        if (!started) {
+            isp_daemon2_init(PQ_TEST_ISP_TOOL_DAEMON_PORT);
+            started = true;
+            MLOG_INFO("PQ 测试: isp-tool-daemon server 已启动, 端口 %d", PQ_TEST_ISP_TOOL_DAEMON_PORT);
+        }
+    } else if (started) {
+        isp_daemon2_uninit();
+        started = false;
+        MLOG_INFO("PQ 测试: isp-tool-daemon server 已停止");
+    }
+    return MEDIA_MANAGER_OK;
+#else
+    (void)args;
+    MLOG_WARN("PQ 测试: CONFIG_PQ_TEST_ISP_TOOL_DAEMON 未开, 不启动 isp-tool-daemon server");
+    return MEDIA_MANAGER_EUNSUP;
+#endif
+}
+
 static const media_op_handler_t g_media_handlers[MEDIA_OP_BUTT] = {
     [MEDIA_OP_SWITCH_TO_PHOTO_MODE] = handle_switch_to_photo_mode,
     [MEDIA_OP_SWITCH_TO_BOOT_MODE] = handle_switch_to_boot_mode,
@@ -590,6 +766,9 @@ static const media_op_handler_t g_media_handlers[MEDIA_OP_BUTT] = {
     [MEDIA_OP_SET_VIDEO_RESOLUTION] = handle_set_video_resolution,
     [MEDIA_OP_SET_ZOOM] = handle_set_zoom,
     [MEDIA_OP_SET_FILTER] = handle_set_filter,
+    [MEDIA_OP_SET_USB_RNDIS] = handle_set_usb_rndis,
+    [MEDIA_OP_SET_PQ_TOOL_SERVER] = handle_set_pq_tool_server,
+    [MEDIA_OP_SET_PQ_MEDIA_MODE] = handle_set_pq_media_mode,
 };
 
 int media_manager_execute(media_operation_t op, int32_t args)
@@ -701,6 +880,23 @@ static int handle_set_photo_resolution_async(int32_t args)
     return media_manager_send_set_photo_resolution_async(args);
 }
 
+/* 异步切换 PQ 专用媒体模式：与分辨率切换同一套 EVENT_MODEMNG_SETTING 回包->poll 机制，不屏蔽 TP。 */
+static int handle_set_pq_media_mode_async(int32_t args)
+{
+    MESSAGE_S msg = { 0 };
+    int32_t ret = 0;
+
+    msg.topic = EVENT_MODEMNG_SETTING;
+    msg.arg1 = PARAM_MENU_VIDEO_PQ_MODE;
+    msg.arg2 = (args != 0) ? 1U : 0U;
+    ret = message_manager_send_async(&msg, mm_switch_result_cb);
+    if (ret != 0) {
+        MLOG_ERR("异步切换 PQ 媒体模式发送失败: enable=%d ret=%d", (int)args, (int)ret);
+        return MEDIA_MANAGER_ESTATE;
+    }
+    return MEDIA_MANAGER_OK;
+}
+
 /* 标记一次「立即完成」：给 fire-and-forget 操作用。发完消息后置 pending，
  * media_manager_poll 下一帧即在 UI 线程回调 done_cb 推进。result 恒 0（成功）。 */
 static void mm_mark_done_immediately(void)
@@ -810,6 +1006,7 @@ static const media_async_handler_t g_media_async_handlers[MEDIA_OP_BUTT] = {
     [MEDIA_OP_SWITCH_TO_BOOT_MODE] = handle_switch_to_boot_mode_async,
     [MEDIA_OP_SWITCH_TO_VIDEO_MODE] = handle_switch_to_video_mode_async,
     [MEDIA_OP_SET_PHOTO_RESOLUTION] = handle_set_photo_resolution_async,
+    [MEDIA_OP_SET_PQ_MEDIA_MODE] = handle_set_pq_media_mode_async,
     [MEDIA_OP_SET_VIDEO_RESOLUTION] = handle_set_video_resolution_async,
     [MEDIA_OP_START_RECORD] = handle_start_record_async,
     [MEDIA_OP_STOP_RECORD] = handle_stop_record_async,
