@@ -18,6 +18,8 @@
 /* 布局常量 */
 #define BOTTOM_BAR_HEIGHT 70
 #define CHAT_POLL_PERIOD_MS 100
+#define CHAT_BUBBLE_WIDTH_PCT 78
+#define CHAT_BUBBLE_PAD 10
 
 // #endregion
 // #############################################################################
@@ -51,16 +53,24 @@ static void chat_bubble_styles_init(void)
     lv_style_set_bg_color(&s_user_bubble_style, lv_color_hex(0x3A6EA5));
     lv_style_set_radius(&s_user_bubble_style, 14);
     lv_style_set_border_width(&s_user_bubble_style, 0);
-    lv_style_set_pad_all(&s_user_bubble_style, 10);
+    lv_style_set_pad_all(&s_user_bubble_style, CHAT_BUBBLE_PAD);
 
     lv_style_init(&s_ai_bubble_style);
     lv_style_set_bg_opa(&s_ai_bubble_style, LV_OPA_COVER);
     lv_style_set_bg_color(&s_ai_bubble_style, lv_color_hex(0x2B2B2B));
     lv_style_set_radius(&s_ai_bubble_style, 14);
     lv_style_set_border_width(&s_ai_bubble_style, 0);
-    lv_style_set_pad_all(&s_ai_bubble_style, 10);
+    lv_style_set_pad_all(&s_ai_bubble_style, CHAT_BUBBLE_PAD);
 
     s_bubble_styles_inited = true;
+}
+
+/* 气泡内文字的最大宽度（像素）：屏幕宽 78% 再减去气泡左右内边距 */
+static int32_t chat_label_max_width(void)
+{
+    int32_t w = lv_obj_get_width(lv_screen_active()) * CHAT_BUBBLE_WIDTH_PCT / 100 - 2 * CHAT_BUBBLE_PAD;
+
+    return w < 120 ? 120 : w;
 }
 
 /* 创建一条消息行（整行占满宽度，气泡按 user 左右对齐） */
@@ -80,14 +90,17 @@ static void chat_create_message_row(lv_obj_t* parent, bool user, lv_obj_t** row_
 
     lv_obj_t* bubble = lv_obj_create(row);
     lv_obj_set_size(bubble, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
-    lv_obj_set_style_max_width(bubble, lv_pct(78), LV_PART_MAIN);
+    lv_obj_set_style_max_width(bubble, chat_label_max_width() + 2 * CHAT_BUBBLE_PAD, LV_PART_MAIN);
     lv_obj_add_style(bubble, user ? &s_user_bubble_style : &s_ai_bubble_style, LV_PART_MAIN);
     lv_obj_set_layout(bubble, LV_LAYOUT_FLEX);
     lv_obj_set_flex_flow(bubble, LV_FLEX_FLOW_COLUMN);
     lv_obj_clear_flag(bubble, LV_OBJ_FLAG_SCROLLABLE);
 
     lv_obj_t* label = lv_label_create(bubble);
-    lv_obj_set_width(label, lv_pct(100));
+    /* 不能用 lv_pct(100)：bubble 宽度是 LV_SIZE_CONTENT，label 的百分比宽度会解析为 0，
+     * 文字被压成一字一行、气泡只剩内边距（屏幕上就是一条竖线）。用像素 max_width 让 label
+     * 自适应宽度并在超限时换行。 */
+    lv_obj_set_style_max_width(label, chat_label_max_width(), LV_PART_MAIN);
     lv_label_set_long_mode(label, LV_LABEL_LONG_WRAP);
     lv_label_set_text(label, "");
     lv_obj_set_style_text_color(label, lv_color_hex(0xFFFFFF), LV_PART_MAIN);
@@ -142,11 +155,13 @@ static void chat_poll_timer_cb(lv_timer_t* timer)
     chat_manager_snapshot(&snap);
 
     if (strcmp(snap.asr_text, data->shown_asr) != 0) {
+        MLOG_INFO("chat page: asr bubble %u chars", (unsigned)strlen(snap.asr_text));
         snprintf(data->shown_asr, sizeof(data->shown_asr), "%s", snap.asr_text);
         chat_update_label_text(data->user_row, data->user_label, data->shown_asr);
     }
 
     if (strcmp(snap.llm_text, data->shown_llm) != 0) {
+        MLOG_INFO("chat page: llm bubble %u chars", (unsigned)strlen(snap.llm_text));
         snprintf(data->shown_llm, sizeof(data->shown_llm), "%s", snap.llm_text);
         chat_update_label_text(data->ai_row, data->ai_label, data->shown_llm);
         lv_obj_scroll_to_view(data->ai_row, LV_ANIM_OFF);
